@@ -65,6 +65,7 @@ INTEGER              :: init_BC         !! active if init_fromBC_only=T: -1: kee
 INTEGER              :: getBoundaryFromFile !! -1: off, 1: read from specific netcdf file
 LOGICAL              :: init_LA         !! false: lambda=0 at initialization, true: lambda is computed from initial mapping
 INTEGER              :: PrecondType     !! -1: off: 1: ..
+INTEGER              :: LA_hessian_every !! >0: precondition lambda with its exact Hessian, rebuilt every this many force evaluations
 ! input parameters for minimization
 INTEGER              :: MinimizerType   !! which mimimizer to use: 0: gradient descent (default) , 10: accelerated gradient descent
 INTEGER              :: maxIter         !! maximum iteration count for minimization

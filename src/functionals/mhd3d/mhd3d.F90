@@ -107,6 +107,7 @@ SUBROUTINE InitMHD3D(sf)
   !-----------MINIMIZER
   MinimizerType= GETINT("MinimizerType",Proposal=10)
   PrecondType  = GETINT("PrecondType",Proposal=1)
+  LA_hessian_every = GETINT("LA_hessian_every",Proposal=0)
 
   dW_allowed=GETREAL("dW_allowed",Proposal=1.0e-10_wp) !! for minimizer, accept step if dW<dW_allowed*W_MHD(iter=0) default +10e-10
   maxIter   = GETINT("maxIter",Proposal=5000)

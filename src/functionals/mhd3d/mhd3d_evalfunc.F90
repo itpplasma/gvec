@@ -82,7 +82,10 @@ MODULE MODgvec_MHD3D_evalFunc
   INTEGER                         :: nGP
   INTEGER                         :: nGP_str, nGP_end !< for MPI
   REAL(wp)                        :: detJ_surf_margin=1.0_wp !! min over Gauss points of min(J)/mean(|J|) on the surface
-  REAL(wp),PARAMETER              :: dense_check_margin=1.0e-2_wp !! below this margin, check J between the quadrature points
+  REAL(wp),PARAMETER              :: dense_check_margin=1.0e-2_wp
+  REAL(wp),ALLOCATABLE            :: LAhess_AB(:,:) !! factorised exact lambda Hessian (LAPACK band storage)
+  INTEGER ,ALLOCATABLE            :: LAhess_ipiv(:)
+  INTEGER                         :: nEvalForce=0 !! force evaluations, for the rebuild period of the lambda Hessian !! below this margin, check J between the quadrature points
   INTEGER                         :: mn_IP
   REAL(wp)                        :: dthet_dzeta
   REAL(wp),ALLOCATABLE            :: w_GP(:)
@@ -569,6 +572,7 @@ SUBROUTINE EvalForce(dofs_in,callEvalAux,JacCheck,F_MHD3D,noBC)
   USE MODgvec_Globals,       ONLY : nRanks
   USE MODgvec_MPI,           ONLY : par_IReduce,par_IBcast,par_Wait,req1,req2,req3,par_Barrier,par_BCast
   USE MODgvec_MHD3D_Vars,    ONLY : X1_base,X2_base,LA_base,hmap,mu_0,PrecondType
+  USE MODgvec_MHD3D_Vars,    ONLY : LA_hessian_every
   USE MODgvec_MHD3D_Vars,    ONLY : X1_BC_type,X2_BC_type,LA_BC_type
   USE MODgvec_MHD3D_Vars,    ONLY : FreeBoundary, Force_b_X1, Force_b_X2 ! free boundary vars
   USE MODgvec_sol_var_MHD3D, ONLY : t_sol_var_MHD3D
@@ -1006,6 +1010,13 @@ SUBROUTINE EvalForce(dofs_in,callEvalAux,JacCheck,F_MHD3D,noBC)
   IF(trace_grad) CALL trace_keep(3,1,F_MHD3D%LA)
 
   __PERFON('apply_precond')
+  IF(LA_hessian_every.GT.0)THEN
+    ! W is quadratic in lambda: its exact, mode-coupled Hessian makes the lambda step a Newton step
+    IF((MOD(nEvalForce,LA_hessian_every).EQ.0).OR.(.NOT.ALLOCATED(LAhess_AB))) CALL BuildLambdaHessian()
+    nEvalForce=nEvalForce+1
+    CALL ApplyLambdaHessianInv(F_MHD3D%LA)
+    IF(trace_grad) CALL trace_keep(3,2,F_MHD3D%LA)
+  ELSE
 !$OMP PARALLEL DO        &
 !$OMP   SCHEDULE(STATIC) PRIVATE(iMode) &
 !$OMP   DEFAULT(SHARED)
@@ -1039,6 +1050,7 @@ SUBROUTINE EvalForce(dofs_in,callEvalAux,JacCheck,F_MHD3D,noBC)
     !apply strong BC to LA if no Precond
     CALL ApplyBC_Fstrong(3,F_MHD3D)
   END IF
+  END IF !LA_hessian_every
 
 #if MPIDEBUG==1
   WRITE(UNIT_stdout,*)'DEBUG',myRank, offset_modes(myRank),offset_modes(myRank+1)
@@ -1790,6 +1802,159 @@ SUBROUTINE CheckJacDense(dofs_in,minrel)
   minrel=minJ/maxJ
   DEALLOCATE(thet,zeta)
 END SUBROUTINE CheckJacDense
+
+!===================================================================================================================================
+!> Assemble and factorise the exact Hessian of W in lambda for the X1, X2 of the last EvalAux call. W is quadratic in lambda,
+!! so the Hessian is exact for any lambda. It couples all Fourier modes and is banded in the radial B-splines. The axis
+!! conditions of lambda replace their rows as in BuildPrecond.
+!===================================================================================================================================
+SUBROUTINE BuildLambdaHessian()
+  USE MODgvec_MHD3D_Vars   , ONLY: LA_base,LA_BC_type
+  IMPLICIT NONE
+  INTEGER :: nB,nM,deg,N,bw,ldab,iElem,g,iGP,a,b,k,l,r,c,i0,info,tBC,nD,j,f,ib,ia
+  REAL(wp) :: wg,coef
+  REAL(wp),ALLOCATABLE :: Mg(:,:,:),Dt(:,:),Dz(:,:),T1(:,:),rowj(:)
+  nB =LA_base%s%nBase
+  nM =LA_base%f%modes
+  deg=LA_base%s%deg
+  N  =nB*nM
+  bw =(deg+1)*nM-1
+  ldab=3*bw+1
+  ALLOCATE(Mg(nM,nM,nGP))
+  !$OMP PARALLEL DO SCHEDULE(STATIC) DEFAULT(SHARED) PRIVATE(iGP,wg,Dt,Dz,T1,k)
+  DO iGP=1,nGP
+    ALLOCATE(Dt(mn_IP,nM),Dz(mn_IP,nM),T1(mn_IP,nM))
+    wg=phiPrime2_GP(iGP)*w_GP(iGP)*dthet_dzeta
+    DO k=1,nM
+      Dt(:,k)=LA_base%f%base_dthet_IP(:,k)
+      Dz(:,k)=LA_base%f%base_dzeta_IP(:,k)
+      T1(:,k)=(g_zz(:,iGP)*Dt(:,k)-g_tz(:,iGP)*Dz(:,k))*sdetJ(:,iGP)
+    END DO
+    Mg(:,:,iGP)=MATMUL(TRANSPOSE(Dt),T1)
+    DO k=1,nM
+      T1(:,k)=(g_tt(:,iGP)*Dz(:,k)-g_tz(:,iGP)*Dt(:,k))*sdetJ(:,iGP)
+    END DO
+    Mg(:,:,iGP)=(Mg(:,:,iGP)+MATMUL(TRANSPOSE(Dz),T1))*wg
+    DEALLOCATE(Dt,Dz,T1)
+  END DO
+  !$OMP END PARALLEL DO
+  IF(ALLOCATED(LAhess_AB)) DEALLOCATE(LAhess_AB,LAhess_ipiv)
+  ALLOCATE(LAhess_AB(ldab,N),LAhess_ipiv(N),rowj(-bw:bw))
+  LAhess_AB=0.0_wp
+  ! unknown (i,k) is entry (i-1)*nM+k, banded with bandwidth bw, LAhess_AB(2*bw+1+r-c,c) holds entry (r,c)
+  DO iElem=1,nElems
+    i0=LA_base%s%base_offset(iElem)
+    DO g=0,degGP
+      iGP=(iElem-1)*(degGP+1)+1+g
+      DO a=0,deg
+        ia=i0+a
+        DO b=0,deg
+          ib=i0+b
+          coef=LA_base%s%base_GP(g,a,iElem)*LA_base%s%base_GP(g,b,iElem)
+          DO l=1,nM
+            c=(ib-1)*nM+l
+            DO k=1,nM
+              r=(ia-1)*nM+k
+              LAhess_AB(2*bw+1+r-c,c)=LAhess_AB(2*bw+1+r-c,c)+coef*Mg(k,l,iGP)
+            END DO
+          END DO
+        END DO
+      END DO
+    END DO
+  END DO
+  DO k=1,nM
+    CALL axis_rows(k,tBC,nD)
+    IF(nD.LE.0) CYCLE
+    IF(nD.LT.nB)THEN
+      DO j=1,nD
+        r=(j-1)*nM+k
+        DO c=MAX(1,r-bw),MIN(N,r+bw)
+          rowj(c-r)=LAhess_AB(2*bw+1+r-c,c)
+        END DO
+        DO f=nD+1,deg+1
+          coef=LA_base%s%R_axis(f,j,tBC)
+          IF(coef.EQ.0.0_wp) CYCLE
+          i0=(f-1)*nM+k
+          DO c=MAX(1,r-bw),MIN(N,r+bw)
+            LAhess_AB(2*bw+1+i0-c,c)=LAhess_AB(2*bw+1+i0-c,c)+coef*rowj(c-r)
+          END DO
+        END DO
+      END DO
+    END IF
+    DO j=1,MIN(nD,nB)
+      r=(j-1)*nM+k
+      DO c=MAX(1,r-bw),MIN(N,r+bw)
+        LAhess_AB(2*bw+1+r-c,c)=0.0_wp
+      END DO
+      IF(nD.LT.nB)THEN
+        DO ia=1,deg+1
+          c=(ia-1)*nM+k
+          LAhess_AB(2*bw+1+r-c,c)=LA_base%s%A_axis(j,ia,tBC)
+        END DO
+      ELSE
+        LAhess_AB(2*bw+1,r)=1.0_wp
+      END IF
+    END DO
+  END DO
+  CALL DGBTRF(N,N,bw,bw,LAhess_AB,ldab,LAhess_ipiv,info)
+  IF(info.NE.0) CALL abort(__STAMP__,'BuildLambdaHessian: DGBTRF failed',IntInfo=info)
+  DEALLOCATE(Mg,rowj)
+END SUBROUTINE BuildLambdaHessian
+
+!===================================================================================================================================
+!> Overwrite F (unconstrained -dW/dlambda, size nBase x modes) with the constrained Newton step H^{-1} R F.
+!===================================================================================================================================
+SUBROUTINE ApplyLambdaHessianInv(F)
+  USE MODgvec_MHD3D_Vars   , ONLY: LA_base
+  IMPLICIT NONE
+  REAL(wp), INTENT(INOUT) :: F(:,:)
+  INTEGER :: nB,nM,deg,N,bw,k,j,jf,tBC,nD,info,ia
+  REAL(wp),ALLOCATABLE :: rhs(:)
+  nB =LA_base%s%nBase
+  nM =LA_base%f%modes
+  deg=LA_base%s%deg
+  N  =nB*nM
+  bw =(deg+1)*nM-1
+  ALLOCATE(rhs(N))
+  DO k=1,nM
+    DO ia=1,nB
+      rhs((ia-1)*nM+k)=F(ia,k)
+    END DO
+    CALL axis_rows(k,tBC,nD)
+    IF(nD.LE.0) CYCLE
+    IF(nD.LT.nB)THEN
+      DO j=1,nD
+        DO jf=nD+1,deg+1
+          rhs((jf-1)*nM+k)=rhs((jf-1)*nM+k)+LA_base%s%R_axis(jf,j,tBC)*F(j,k)
+        END DO
+      END DO
+    END IF
+    DO j=1,MIN(nD,nB)
+      rhs((j-1)*nM+k)=0.0_wp
+    END DO
+  END DO
+  CALL DGBTRS('N',N,bw,bw,1,LAhess_AB,3*bw+1,LAhess_ipiv,rhs,N,info)
+  IF(info.NE.0) CALL abort(__STAMP__,'ApplyLambdaHessianInv: DGBTRS failed',IntInfo=info)
+  DO k=1,nM
+    DO ia=1,nB
+      F(ia,k)=rhs((ia-1)*nM+k)
+    END DO
+  END DO
+  DEALLOCATE(rhs)
+END SUBROUTINE ApplyLambdaHessianInv
+
+!> axis condition type and number of dependent coefficients of lambda mode k
+SUBROUTINE axis_rows(k,tBC,nD)
+  USE MODgvec_MHD3D_Vars, ONLY: LA_base,LA_BC_type
+  IMPLICIT NONE
+  INTEGER, INTENT(IN ) :: k
+  INTEGER, INTENT(OUT) :: tBC,nD
+  tBC=LA_BC_type(BC_AXIS,k)
+  nD=LA_base%s%nDOF_BC(tBC)
+  ! the (0,0) mode is not expected in lambda, fix all of it if present
+  IF(LA_base%f%zero_odd_even(k).EQ.MN_ZERO) nD=LA_base%s%nBase
+END SUBROUTINE axis_rows
+
 
 !===================================================================================================================================
 !> Finalize Module
