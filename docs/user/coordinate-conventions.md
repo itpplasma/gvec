@@ -32,7 +32,7 @@ From the relations $s(\rho), u(\vartheta)$ and $v(\zeta)$ we get the derivatives
 
 ### Geometric Quantities
 
-#### reciprocal basis vectors
+#### tangent basis vectors
 
 $$
 \begin{align}
@@ -47,7 +47,7 @@ $$
 $$
 \begin{align}
 Q^{s} &= \frac{ds}{d\rho} Q^{\rho} \\
-Q^{u} &= \frac{du}{d\vartheta} Q^{u} \\
+Q^{u} &= \frac{du}{d\vartheta} Q^{\vartheta} \\
 Q^{v} &= \frac{dv}{d\zeta} Q^{\zeta}
 \end{align}
 $$
@@ -55,7 +55,7 @@ $$
 #### Jacobian determinant
 
 $$
-\mathcal{J} :=\boldsymbol{e}_{s}\cdot\boldsymbol{e}_{u}\times\boldsymbol{e}_{\zeta}  = \left(\frac{ds}{d\rho}\frac{du}{d\vartheta}\frac{dv}{d\zeta}\right)^{-1} \mathcal{J}_{\rho\vartheta\zeta}
+\mathcal{J} :=\boldsymbol{e}_{s}\cdot\boldsymbol{e}_{u}\times\boldsymbol{e}_{v}  = \left(\frac{ds}{d\rho}\frac{du}{d\vartheta}\frac{dv}{d\zeta}\right)^{-1} \mathcal{J}_{\rho\vartheta\zeta}
 $$
 
 #### components of the metric tensor
