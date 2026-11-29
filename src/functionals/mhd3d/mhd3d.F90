@@ -753,6 +753,8 @@ SUBROUTINE InitSolutionMHD3D(sf, RestartFile_in, do_WriteState_in)
   USE MODgvec_ReadInTools    , ONLY: GETLOGICAL
   USE MODgvec_Globals        , ONLY: MAXLEN
   USE MODgvec_MPI            , ONLY: par_Bcast,par_barrier
+  USE MODgvec_MHD3D_trace    , ONLY: trace_init,trace_setup,trace_dofs,trace_iter,trace_force,trace_wants,trace_grad
+  USE MODgvec_MHD3D_EvalFunc , ONLY: TraceSamples
   IMPLICIT NONE
 !-----------------------------------------------------------------------------------------------------------------------------------
 ! INPUT VARIABLES
@@ -814,6 +816,9 @@ SUBROUTINE InitSolutionMHD3D(sf, RestartFile_in, do_WriteState_in)
 
     JacCheck=2
     CALL InitProfilesGP() !evaluate profiles once at Gauss Points (on MPIroot + BCast)
+    CALL trace_init()
+    CALL trace_setup()
+    CALL trace_dofs('state_init.txt',vars%dofs(0))
 
     CALL enter_subregion("check-solution")
     vars%dofs(0)%W_MHD3D=EvalEnergy(vars%dofs(0),.TRUE.,JacCheck)
@@ -841,8 +846,15 @@ SUBROUTINE InitSolutionMHD3D(sf, RestartFile_in, do_WriteState_in)
       CALL WriteState(vars%dofs(0),0)
     END IF
 
+    trace_grad=trace_wants(0)
     CALL EvalForce(vars%dofs(0),.FALSE.,JacCheck, vars%force(0))
     SWRITE(UNIT_stdOut,'(8x,A,3E11.4)')'|Force|= ',SQRT(vars%force(0)%norm_2())
+    IF(trace_grad)THEN
+      CALL trace_iter(0,vars%dt,vars%dofs(0)%W_MHD3D,SQRT(vars%force(0)%norm_2()))
+      CALL trace_force('grad_0000.txt',vars%force(0))
+      CALL TraceSamples('metric_0000.txt')
+      trace_grad=.FALSE.
+    END IF
 
     IF (do_WriteState) THEN
       CALL Analyze(0, vars%dofs(0), vars%force(0))
@@ -1498,6 +1510,9 @@ SUBROUTINE MinimizeMHD3D(sf, dt_in, logfinaliter_in, maxIter_in, minimize_tol_in
 ! MODULES
   USE MODgvec_MHD3D_vars, ONLY: maxIter, minimize_tol, MinimizerType
   USE MODgvec_MHD3D_minimize, ONLY: t_minimizer_mhd3d, new_minimizer
+  USE MODgvec_MHD3D_trace, ONLY: trace_on,trace_grad,trace_dofs,trace_force,trace_open,Wmag_trace,Wpres_trace
+  USE MODgvec_MHD3D_EvalFunc, ONLY: EvalEnergy,EvalForce,TraceSamples
+  USE MODgvec_Globals, ONLY: GetTime
   IMPLICIT NONE
   REAL(wp), OPTIONAL, INTENT(IN) :: dt_in
   LOGICAL, OPTIONAL, INTENT(IN)  :: logfinaliter_in
@@ -1510,6 +1525,8 @@ SUBROUTINE MinimizeMHD3D(sf, dt_in, logfinaliter_in, maxIter_in, minimize_tol_in
 ! LOCAL VARIABLES
   INTEGER  :: maxIter_minimize
   REAL(wp) :: minimize_tol_used
+  INTEGER  :: iu,JacCheck,iter0
+  REAL(wp) :: t0,W
 !===================================================================================================================================
   __PERFON('minimizer')
   CALL enter_subregion("Minimization")
@@ -1530,7 +1547,32 @@ SUBROUTINE MinimizeMHD3D(sf, dt_in, logfinaliter_in, maxIter_in, minimize_tol_in
     maxIter_minimize = maxIter
   END IF
 
+  t0=GetTime()
+  iter0=sf%minimizer%vars%iter
   CALL sf%minimizer%minimize(minimize_tol_used, maxIter_minimize, logfinaliter_in = logfinaliter_in)
+  IF(trace_on)THEN
+    ASSOCIATE(vars=>sf%minimizer%vars)
+        t0=GetTime()-t0
+        JacCheck=1
+        trace_grad=.TRUE.
+        W=EvalEnergy(vars%dofs(0),.TRUE.,JacCheck)
+        CALL EvalForce(vars%dofs(0),.FALSE.,JacCheck,vars%temp_dofs(-1))
+        trace_grad=.FALSE.
+        CALL trace_dofs('state_final.txt',vars%dofs(0))
+        CALL trace_force('grad_final.txt',vars%temp_dofs(-1))
+        CALL TraceSamples('metric_final.txt')
+        iu=trace_open('result.txt')
+        WRITE(iu,'(A,I0)')'iterations ',vars%iter-iter0
+        WRITE(iu,'(A,L1)')'converged ',ALL(vars%Fnorm.LE.minimize_tol_used)
+        WRITE(iu,'(A,ES24.16)')'W ',W
+        WRITE(iu,'(A,ES24.16)')'W_mag ',Wmag_trace
+        WRITE(iu,'(A,ES24.16)')'W_pres ',Wpres_trace
+        WRITE(iu,'(A,3ES24.16)')'Fnorm ',vars%Fnorm
+        WRITE(iu,'(A,ES24.16)')'minimize_tol ',minimize_tol_used
+        WRITE(iu,'(A,ES24.16)')'wall_time_minimize_s ',t0
+        CLOSE(iu)
+    END ASSOCIATE
+  END IF
   CALL exit_subregion("Minimization")
   __PERFOFF('minimizer')
 END SUBROUTINE MinimizeMHD3D

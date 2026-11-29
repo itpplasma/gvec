@@ -20,7 +20,7 @@ MODULE MODgvec_MHD3D_evalFunc
 
   PRIVATE
   PUBLIC::InitializeMHD3D_EvalFunc, InitProfilesGP, &
-          EvalEnergy, EvalForce, EvalAux, EvalTotals, FinalizeMHD3D_EvalFunc, chiPrime_GP
+          EvalEnergy, EvalForce, EvalAux, EvalTotals, FinalizeMHD3D_EvalFunc, chiPrime_GP, TraceSamples
 
   !evaluations at radial gauss points, size(base%s%nGP_str:base%s%nGP_end)
   REAL(wp),ALLOCATABLE :: pres_GP(:)      !! mass profile
@@ -476,6 +476,7 @@ FUNCTION EvalEnergy(dofs_in,callEvalAux,JacCheck) RESULT(W_MHD3D)
   USE MODgvec_MPI          , ONLY: par_AllReduce
   USE MODgvec_MHD3D_Vars   , ONLY: mu_0,sgammM1
   USE MODgvec_sol_var_MHD3D, ONLY:t_sol_var_MHD3D
+  USE MODgvec_MHD3D_trace  , ONLY: trace_on,Wmag_trace,Wpres_trace
   IMPLICIT NONE
 !-----------------------------------------------------------------------------------------------------------------------------------
 ! INPUT VARIABLES
@@ -540,6 +541,10 @@ FUNCTION EvalEnergy(dofs_in,callEvalAux,JacCheck) RESULT(W_MHD3D)
   __PERFON('reduce_W_MHD3D')
   CALL par_AllReduce(W_MHD3D,'SUM')
   __PERFOFF('reduce_W_MHD3D')
+  IF(trace_on)THEN
+    Wmag_trace =dthet_dzeta*0.5_wp*Wmag
+    Wpres_trace=dthet_dzeta*mu_0*sgammM1*Wpres
+  END IF
 
    __PERFOFF('EvalEnergy')
 
@@ -560,6 +565,7 @@ SUBROUTINE EvalForce(dofs_in,callEvalAux,JacCheck,F_MHD3D,noBC)
   USE MODgvec_MHD3D_Vars,    ONLY : FreeBoundary, Force_b_X1, Force_b_X2 ! free boundary vars
   USE MODgvec_sol_var_MHD3D, ONLY : t_sol_var_MHD3D
   USE MODgvec_fBase,         ONLY : fBase_block_size
+  USE MODgvec_MHD3D_trace,   ONLY : trace_grad,trace_keep
   IMPLICIT NONE
 !-----------------------------------------------------------------------------------------------------------------------------------
 ! INPUT VARIABLES
@@ -877,6 +883,7 @@ SUBROUTINE EvalForce(dofs_in,callEvalAux,JacCheck,F_MHD3D,noBC)
   CALL par_Barrier(beforeScreenOut="DEBUG AFTER FINISH REDUCE")
 #endif
   __PERFOFF('reduce_solution_X1')
+  IF(trace_grad) CALL trace_keep(1,1,F_MHD3D%X1)
 
   IF(MPIroot.AND.(FreeBoundary))THEN
     CALL EvalBoundaryForce(dofs_in,F_b_X1,F_b_X2)
@@ -891,6 +898,7 @@ SUBROUTINE EvalForce(dofs_in,callEvalAux,JacCheck,F_MHD3D,noBC)
     CALL X1_base%s%applyBCtoRHS(F_MHD3D%X1(:,iMode),X1_BC_type(:,iMode))
   END DO !iMode
 !$OMP END PARALLEL DO
+  IF(trace_grad) CALL trace_keep(1,2,F_MHD3D%X1)
 
   IF(PrecondType.GT.0)THEN
     SELECT TYPE(precond_X1); TYPE IS(sll_t_spline_matrix_banded)
@@ -933,6 +941,7 @@ SUBROUTINE EvalForce(dofs_in,callEvalAux,JacCheck,F_MHD3D,noBC)
   CALL par_Barrier(beforeScreenOut="DEBUG AFTER FINISH REDUCE X2")
 #endif
   __PERFOFF('reduce_solution_X2')
+  IF(trace_grad) CALL trace_keep(2,1,F_MHD3D%X2)
 
   __PERFON('apply_precond')
 !$OMP PARALLEL DO &
@@ -942,6 +951,7 @@ SUBROUTINE EvalForce(dofs_in,callEvalAux,JacCheck,F_MHD3D,noBC)
     CALL X2_base%s%applyBCtoRHS(F_MHD3D%X2(:,iMode),X2_BC_type(:,iMode))
   END DO !iMode
 !$OMP END PARALLEL DO
+  IF(trace_grad) CALL trace_keep(2,2,F_MHD3D%X2)
 
   IF(PrecondType.GT.0)THEN
     SELECT TYPE(precond_X2); TYPE IS(sll_t_spline_matrix_banded)
@@ -985,6 +995,7 @@ SUBROUTINE EvalForce(dofs_in,callEvalAux,JacCheck,F_MHD3D,noBC)
   CALL par_Barrier(beforeScreenOut="DEBUG AFTER FINISH REDUCE LA")
 #endif
   __PERFOFF('reduce_solution_LA')
+  IF(trace_grad) CALL trace_keep(3,1,F_MHD3D%LA)
 
   __PERFON('apply_precond')
 !$OMP PARALLEL DO        &
@@ -994,6 +1005,7 @@ SUBROUTINE EvalForce(dofs_in,callEvalAux,JacCheck,F_MHD3D,noBC)
     CALL LA_base%s%applyBCtoRHS(F_MHD3D%LA(:,iMode),LA_BC_type(:,iMode))
   END DO !iMode
 !$OMP END PARALLEL DO
+  IF(trace_grad) CALL trace_keep(3,2,F_MHD3D%LA)
 
   IF(PrecondType.GT.0)THEN
     SELECT TYPE(precond_LA); TYPE IS(sll_t_spline_matrix_banded)
@@ -1680,6 +1692,34 @@ SUBROUTINE EvalBoundaryForce(dofs_in,F_b_X1,F_b_X2)
     Fnorm_X2_b_modes = SUM(F_b_X2**2)
   END ASSOCIATE
 END SUBROUTINE EvalBoundaryForce
+
+!===================================================================================================================================
+!> Trace: write the map, metric and field at all angular points of three radial Gauss points (first, middle, last),
+!! for the state of the last EvalAux call.
+!===================================================================================================================================
+SUBROUTINE TraceSamples(fname)
+  USE MODgvec_MHD3D_trace, ONLY: trace_on,trace_open
+  USE MODgvec_MHD3D_Vars,  ONLY: X1_base
+  IMPLICIT NONE
+  CHARACTER(LEN=*), INTENT(IN) :: fname
+  INTEGER :: iu,k,iGP,i_mn,iGPs(3)
+  IF(.NOT.trace_on) RETURN
+  iGPs=(/nGP_str,(nGP_str+nGP_end)/2,nGP_end/)
+  iu=trace_open(fname)
+  WRITE(iu,'(A)')'# iGP rho i_mn theta zeta X1 X2 dX1/drho dX2/drho dX1/dtheta dX2/dtheta dX1/dzeta dX2/dzeta '// &
+                 'dLA/dtheta dLA/dzeta J_h J_p J g_tt g_tz g_zz B^theta B^zeta |B|^2'
+  DO k=1,3
+    iGP=iGPs(k)
+    DO i_mn=1,mn_IP
+      WRITE(iu,'(I6,ES24.16,I6,*(ES24.16))')iGP,s_GP(iGP),i_mn,X1_base%f%x_IP(1,i_mn),zeta_IP(i_mn), &
+        X1_IP_GP(i_mn,iGP),X2_IP_GP(i_mn,iGP),dX1_ds(i_mn,iGP),dX2_ds(i_mn,iGP),dX1_dthet(i_mn,iGP),dX2_dthet(i_mn,iGP), &
+        dX1_dzeta(i_mn,iGP),dX2_dzeta(i_mn,iGP),dLA_dthet(i_mn,iGP),dLA_dzeta(i_mn,iGP), &
+        J_h(i_mn,iGP),J_p(i_mn,iGP),detJ(i_mn,iGP),g_tt(i_mn,iGP),g_tz(i_mn,iGP),g_zz(i_mn,iGP), &
+        b_thet(i_mn,iGP)*sdetJ(i_mn,iGP),b_zeta(i_mn,iGP)*sdetJ(i_mn,iGP),bbcov_sJ(i_mn,iGP)*sdetJ(i_mn,iGP)
+    END DO
+  END DO
+  CLOSE(iu)
+END SUBROUTINE TraceSamples
 
 !===================================================================================================================================
 !> Finalize Module
