@@ -435,7 +435,8 @@ MODULE MODgvec_MHD3D_minimize
     !! Also writes output files after set number of iterations
     !===================================================================================================================================
     SUBROUTINE MinimizeMHD3D_descent(sf, abstol, maxIter_in, logfinaliter_in)
-        USE MODgvec_MHD3D_EvalFunc, ONLY: EvalAux, EvalForce, EvalEnergy, TraceSamples
+        USE MODgvec_MHD3D_EvalFunc, ONLY: EvalAux, EvalForce, EvalEnergy, TraceSamples, CheckJacDense, detJ_surf_margin, &
+                                          dense_check_margin
         USE MODgvec_MHD3D_trace, ONLY: trace_on,trace_grad,trace_wants,trace_iter,trace_force
         USE MODgvec_Analyze, ONLY:analyze
         USE MODgvec_Restart, ONLY:WriteState
@@ -454,6 +455,7 @@ MODULE MODgvec_MHD3D_minimize
         INTEGER :: maxIter !! maximum number of iterations
         LOGICAL :: logfinaliter
         CHARACTER(LEN=32) :: fileString
+        REAL(wp) :: minrel
         !=================================================================================================================================
 
         IF (PRESENT(logfinaliter_in)) THEN
@@ -492,25 +494,34 @@ MODULE MODgvec_MHD3D_minimize
                 vars%JacCheck=2 !no abort,if detJ<0, JacCheck<=-1
 
                 vars%temp_dofs(1)%W_MHD3D=EvalEnergy(vars%temp_dofs(1),.TRUE.,vars%JacCheck)
+                IF((vars%JacCheck.GE.0).AND.(detJ_surf_margin.LT.dense_check_margin))THEN
+                    ! J is small at some quadrature point, so the map may fold between them
+                    CALL CheckJacDense(vars%temp_dofs(1),minrel)
+                    IF(minrel.LE.1.0e-12_wp) vars%JacCheck=-1
+                END IF
                 IF(vars%JacCheck.LE.-1)THEN
                     vars%nstepDecreased=vars%nStepDecreased+1
-                    IF(vars%iter.GT.100) THEN
-                        CALL WriteState(vars%dofs(0),vars%iter)
-                        CALL abort(__STAMP__,&
-                                "detJ<0. This is an abort during minimization (iteration count>100), where detJ<0 occurred.",&
-                                TypeInfo="RuntimeError")
-                    END IF
                     IF(vars%nStepDecreased.GT.130) THEN
                         CALL WriteState(vars%dofs(0),vars%iter)
                         CALL abort(__STAMP__,&
                                 "detJ<0. This is an abort, since the timestep has been decreased by a factor of 1e-6 which still produces detJ<0.",&
-                                RealInfo=vars%dt, TypeInfo="InitializationError")
+                                RealInfo=vars%dt, TypeInfo="RuntimeError")
                     END IF
                     vars%dt=0.9_wp*vars%dt
                     vars%nSkip_Jac=vars%nSkip_Jac+1
                     vars%restart_iter=.TRUE.
-                    CALL vars%dofs(0)%set_to(vars%dofs(-3)) !reset to initial state
-                    SWRITE(UNIT_stdOut,'(8X,I8,A,E11.4,A)')vars%iter,'...detJac<0, iter<=100, decrease stepsize to dt=',vars%dt,  ' and RESTART simulation!!!!!!!'
+                    IF(vars%iter.LE.100)THEN
+                        CALL vars%dofs(0)%set_to(vars%dofs(-3)) !reset to initial state
+                        SWRITE(UNIT_stdOut,'(8X,I8,A,E11.4,A)')vars%iter,'...detJac<0, iter<=100, decrease stepsize to dt=',vars%dt,  ' and RESTART simulation!!!!!!!'
+                    ELSE
+                        ! reject the folded trial state and retry from the last accepted one
+                        SWRITE(UNIT_stdOut,'(8X,I8,A,E11.4)')vars%iter,'...detJac<0 in trial step, skip step and decrease stepsize to dt=',vars%dt
+                        IF(vars%dt.LT.1.0e-6_wp*vars%max_dt)THEN
+                            ! the energy decreases only towards a folded map, further steps are too small to matter
+                            SWRITE(UNIT_stdOut,'(4X,A)')'==>Iteration stopped: the energy minimum lies at a folded map (detJ=0)'
+                            EXIT !DO LOOP
+                        END IF
+                    END IF
                 ELSE
                     !detJ>0
                     vars%deltaW=vars%temp_dofs(1)%W_MHD3D-vars%dofs(0)%W_MHD3D!should be <=0,

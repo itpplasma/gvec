@@ -754,7 +754,7 @@ SUBROUTINE InitSolutionMHD3D(sf, RestartFile_in, do_WriteState_in)
   USE MODgvec_Globals        , ONLY: MAXLEN
   USE MODgvec_MPI            , ONLY: par_Bcast,par_barrier
   USE MODgvec_MHD3D_trace    , ONLY: trace_init,trace_setup,trace_dofs,trace_iter,trace_force,trace_wants,trace_grad
-  USE MODgvec_MHD3D_EvalFunc , ONLY: TraceSamples
+  USE MODgvec_MHD3D_EvalFunc , ONLY: TraceSamples,CheckJacDense
   IMPLICIT NONE
 !-----------------------------------------------------------------------------------------------------------------------------------
 ! INPUT VARIABLES
@@ -766,6 +766,7 @@ SUBROUTINE InitSolutionMHD3D(sf, RestartFile_in, do_WriteState_in)
 !-----------------------------------------------------------------------------------------------------------------------------------
 ! LOCAL VARIABLES
   INTEGER              :: JacCheck
+  REAL(wp)             :: minrel
   LOGICAL              :: doRestart_local, do_WriteState
   CHARACTER(LEN=MAXLEN)   :: RestartFile_local
 !===================================================================================================================================
@@ -840,6 +841,12 @@ SUBROUTINE InitSolutionMHD3D(sf, RestartFile_in, do_WriteState_in)
       END SELECT
     END IF
 
+    CALL CheckJacDense(vars%dofs(0),minrel)
+    IF(minrel.LE.1.0e-12_wp)THEN
+      CALL abort(__STAMP__,&
+        "JACOBIAN WITH SIGN CHANGE BETWEEN THE QUADRATURE POINTS AFTER INITIALIZATION!", &
+        RealInfo=minrel, TypeInfo="InitializationError")
+    END IF
     CALL vars%dofs(-3)%set_to(vars%dofs(0)) ! initial valid solution should remain unchanged
 
     IF (do_WriteState) THEN

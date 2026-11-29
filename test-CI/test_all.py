@@ -246,6 +246,78 @@ def test_converged_iteration_count(runargs_prefix, binpath, rundir, dryrun):
     assert f"iterations {steps}" in (casedir / "trace" / "result.txt").read_text()
 
 
+@pytest.mark.run_stage
+@pytest.mark.shortrun
+def test_fold_between_quadrature_points(runargs_prefix, binpath, rundir, dryrun):
+    """
+    A circular tokamak R = 3 + c(rho) cos(theta), Z = c(rho) sin(theta) has J_p = c' c. A quadratic
+    spline c with c' = -1 at the knot rho = 1/2 and c' = 30 at all other knots folds the map for
+    |rho - 1/2| < 0.0054, which lies between the last Gauss point of one element and the first of the
+    next. GVEC must reject this state.
+    """
+    if dryrun:
+        pytest.skip("dry run")
+    casedir = rundir / "shortrun" / "fold_between_quadrature_points"
+    shutil.rmtree(casedir, ignore_errors=True)
+    casedir.mkdir(parents=True)
+    t = np.r_[0, 0, 0, np.arange(1, 6) / 6, 1, 1, 1]
+    d = 0.01 * np.array([30, 30, 30, -1, 30, 30, 30])
+    c = np.zeros(8)
+    for i in range(7):
+        c[i + 1] = c[i] + d[i] * (t[i + 3] - t[i + 1]) / 2
+    param = "\n".join(
+        [
+            "ProjectName = FOLD",
+            "whichInitEquilibrium = 0",
+            "init_LA = F",
+            "nfp = 1",
+            "X1_b_cos(0;0) = 3.0",
+            f"X1_b_cos(1;0) = {c[-1]:.16e}",
+            f"X2_b_sin(1;0) = {c[-1]:.16e}",
+            "X1_a_cos(0;0) = 3.0",
+            "iota_type = polynomial",
+            "iota_coefs = (/ 0.5 /)",
+            "pres_type = polynomial",
+            "pres_coefs = (/ 0.0 /)",
+            "sgrid_nElems = 6",
+            "sgrid_grid_type = 0",
+            "X1X2_deg = 2",
+            "LA_deg = 2",
+            "X1_mn_max = (/ 1, 0 /)",
+            "X2_mn_max = (/ 1, 0 /)",
+            "LA_mn_max = (/ 1, 0 /)",
+            "MaxIter = 0",
+            "which_visu = 0",
+            "",
+        ]
+    )
+    (casedir / "parameter.ini").write_text(param)
+
+    def run(*args):
+        return subprocess.run(
+            runargs_prefix + [binpath / "gvec", "parameter.ini", *args],
+            cwd=casedir,
+            capture_output=True,
+            text=True,
+        )
+
+    assert run().returncode == 0
+    lines = (casedir / "FOLD_State_0000_00000000.dat").read_text().split("\n")
+    out, var = [], None
+    for line in lines:
+        if line.startswith("##"):
+            var = line.split()[1].rstrip(":")
+        elif var in ("X1", "X2") and line.strip():
+            vals = [v.strip() for v in line.split(",")]
+            if int(vals[0]) == 1:
+                line = ", ".join(vals[:2] + [f"{x:.16e}" for x in c])
+        out.append(line)
+    (casedir / "folded.dat").write_text("\n".join(out))
+    folded = run("folded.dat")
+    assert folded.returncode != 0
+    assert "BETWEEN THE QUADRATURE POINTS" in folded.stdout + folded.stderr
+
+
 class BaseTestPost:
     """Base class for postprocessing/converter tests
 
