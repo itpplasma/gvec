@@ -435,7 +435,8 @@ MODULE MODgvec_MHD3D_minimize
     !! Also writes output files after set number of iterations
     !===================================================================================================================================
     SUBROUTINE MinimizeMHD3D_descent(sf, abstol, maxIter_in, logfinaliter_in)
-        USE MODgvec_MHD3D_EvalFunc, ONLY: EvalAux, EvalForce, EvalEnergy
+        USE MODgvec_MHD3D_EvalFunc, ONLY: EvalAux, EvalForce, EvalEnergy, TraceSamples
+        USE MODgvec_MHD3D_trace, ONLY: trace_on,trace_grad,trace_wants,trace_iter,trace_force
         USE MODgvec_Analyze, ONLY:analyze
         USE MODgvec_Restart, ONLY:WriteState
         USE MODgvec_MHD3D_visu, ONLY:WriteSFLoutfile
@@ -452,6 +453,7 @@ MODULE MODgvec_MHD3D_minimize
         ! LOCAL VARIABLES
         INTEGER :: maxIter !! maximum number of iterations
         LOGICAL :: logfinaliter
+        CHARACTER(LEN=32) :: fileString
         !=================================================================================================================================
 
         IF (PRESENT(logfinaliter_in)) THEN
@@ -530,9 +532,20 @@ MODULE MODgvec_MHD3D_minimize
                             CALL vars%velocity(-1)%set_to(vars%velocity(0))
                             CALL vars%velocity(0)%set_to(vars%velocity(1))
                         END SELECT
+                        trace_grad=trace_wants(vars%iter)
                         CALL EvalForce(vars%temp_dofs(1),.FALSE.,vars%JacCheck,vars%force(0)) !evalAux was already called on P(1)=U(0), so that its set false here.
                         vars%Fnorm_old=vars%Fnorm
                         vars%Fnorm=SQRT(vars%force(0)%norm_2())
+                        IF(trace_on)THEN
+                            CALL trace_iter(vars%iter,vars%dt,vars%dofs(0)%W_MHD3D,vars%Fnorm)
+                            IF(trace_grad)THEN
+                                WRITE(fileString,'("grad_",I4.4,".txt")')vars%iter
+                                CALL trace_force(fileString,vars%force(0))
+                                WRITE(fileString,'("metric_",I4.4,".txt")')vars%iter
+                                CALL TraceSamples(fileString)
+                                trace_grad=.FALSE.
+                            END IF
+                        END IF
                         vars%nstepDecreased=0
                         vars%min_dt_out=MIN(vars%min_dt_out,vars%dt)
                         vars%max_dt_out=MAX(vars%max_dt_out,vars%dt)

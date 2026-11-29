@@ -146,6 +146,78 @@ def test_run(
         helpers.assert_stdout_OpenMP_MPI()
 
 
+@pytest.mark.run_stage
+@pytest.mark.shortrun
+def test_trace(runargs_prefix, binpath, rundir, dryrun):
+    """
+    The trace written with `GVEC_TRACE_DIR` holds W = W_mag + W_pres and the gradient -dW/dc,
+    checked against a central difference of W in one free coefficient via two restarts.
+    """
+    if dryrun:
+        pytest.skip("dry run")
+    casedir = rundir / "shortrun" / "trace_harness"
+    shutil.rmtree(casedir, ignore_errors=True)
+    casedir.mkdir(parents=True)
+    param = (Path(__file__).parent / "examples/analytic_gs_elliptok/parameter.ini").read_text()
+    param = re.sub(r"(?im)^\s*maxiter\s*=.*$", "MaxIter = 2", param)
+    (casedir / "parameter.ini").write_text(param)
+
+    def run(args, tracedir):
+        env = dict(os.environ, GVEC_TRACE_DIR=str(casedir / tracedir))
+        subprocess.run(
+            runargs_prefix + [binpath / "gvec"] + args,
+            cwd=casedir,
+            env=env,
+            check=True,
+            capture_output=True,
+        )
+        rows = np.loadtxt(casedir / tracedir / "iterations.txt", ndmin=2)
+        return rows
+
+    rows = run(["parameter.ini"], "trace")
+    assert rows.shape[0] == 3 and list(rows[:, 0]) == [0, 1, 2]
+    np.testing.assert_allclose(rows[:, 2], rows[:, 3] + rows[:, 4], rtol=1e-12)
+    for name in [
+        "meta",
+        "profiles",
+        "basis_s_X1",
+        "basis_f_LA",
+        "bc_X2",
+        "state_init",
+        "state_final",
+        "grad_0000",
+        "grad_final",
+        "metric_0001",
+        "result",
+    ]:
+        assert (casedir / "trace" / f"{name}.txt").is_file(), name
+
+    # interior coefficient of X1, mode m=1, away from the axis and edge constraints
+    var, m, ibase, h = "X1", 1, 8, 1.0e-5
+    grad = np.loadtxt(casedir / "trace" / "grad_0000.txt", dtype=str)
+    row = grad[(grad[:, 0] == var) & (grad[:, 1] == str(ibase)) & (grad[:, 3] == str(m))]
+    raw = float(row[0, 5])
+    param = re.sub(r"(?im)^\s*maxiter\s*=.*$", "MaxIter = 0", param)
+    param = re.sub(r"(?im)^\s*init_LA\s*=.*$", "init_LA = F", param)
+    (casedir / "parameter.ini").write_text(param)
+    state = [f for f in os.listdir(casedir) if f.endswith("_00000000.dat")][0]
+    lines = (casedir / state).read_text().split("\n")
+    W = []
+    for sign in [1, -1]:
+        out, inside = list(lines), False
+        for i, line in enumerate(out):
+            if line.startswith("##"):
+                inside = line.startswith(f"## {var}:")
+            elif inside and line.strip():
+                vals = [v.strip() for v in line.split(",")]
+                if int(vals[0]) == m:
+                    vals[1 + ibase] = f"{float(vals[1 + ibase]) + sign * h:.17E}"
+                    out[i] = ", ".join(vals)
+        (casedir / "perturbed.dat").write_text("\n".join(out))
+        W.append(run(["parameter.ini", "perturbed.dat"], f"trace_fd{sign}")[0, 2])
+    np.testing.assert_allclose(-(W[0] - W[1]) / (2 * h), raw, rtol=1e-5)
+
+
 class BaseTestPost:
     """Base class for postprocessing/converter tests
 
