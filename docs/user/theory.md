@@ -211,7 +211,7 @@ $U$ is discretised by a tensor-product of B-splines in the radial direction $\rh
  \end{equation}
 with coefficients $\hat{U}_{k,\ell}$, B-Spline basis functions $\rbasis_k(\rho)$ and Fourier basis functions $\fbasis_\ell(\thet,\zeta)$.
 
-The double-angle Fourier series is defined by the maximum mode numbers $(m\submax,n\submax)$ in poloidal and toroidal direction. The toroidal mode number on the full torus ($\zeta=[0,2\pi]$) is a product of the Fourier mode number $n$ on one field period and the number of field periods $\nfp$. We write all Fourier basis functions $\fbasis_\ell(\thet,\zeta)$ as a list of length $\ell\submax=(m\submax+1)(2n\submax+1)$,
+The double-angle Fourier series is defined by the maximum mode numbers $(m\submax,n\submax)$ in poloidal and toroidal direction. The toroidal mode number on the full torus ($\zeta=[0,2\pi]$) is a product of the Fourier mode number $n$ on one field period and the number of field periods $\nfp$. We write all Fourier basis functions $\fbasis_\ell(\thet,\zeta)$ as a list of length $\ell\submax=(2m\submax+1)(2n\submax+1)$,
 \begin{equation}
     \begin{aligned}
     \left\{\fbasis_\ell(\thet,\zeta)\right\}_{\ell=1}^{\ell\submax}
@@ -224,7 +224,7 @@ The double-angle Fourier series is defined by the maximum mode numbers $(m\subma
 
 The mode number $m,n$ can be deduced from the index $\ell$.
 
-To impose stellarator symmetry {cite}`dewarStellaratorSymmetry1998`, we  restrict the list of Fourier basis functions to a subset of either cosines, using $\ell\submin=1,\ell\submax=m\submax(2n\submax+1)+n\submax+1$, or sines, using $\ell\submin=m\submax(2n\submax+1)+n\submax+2,\ell\submax=(m\submax+1)(2n\submax+1)$.
+To impose stellarator symmetry {cite}`dewarStellaratorSymmetry1998`, we  restrict the list of Fourier basis functions to a subset of either cosines, using $\ell\submin=1,\ell\submax=m\submax(2n\submax+1)+n\submax+1$, or sines, using $\ell\submin=m\submax(2n\submax+1)+n\submax+2,\ell\submax=(2m\submax+1)(2n\submax+1)$.
  (In cylinder coordinates, stellarator symmetry implies $R(\thet,\zeta)=R(-\thet,-\zeta)$ and $Z(\thet,\zeta)=-Z(-\thet,-\zeta)$, thus cosine for $R$ and sine for $Z$.)
 
 
@@ -253,7 +253,7 @@ Hence, we have to impose that all radial derivatives $<m$ must vanish
 \begin{equation}
      \left.\pdv[j]{U}{\rho}\right|_{\rho=0}=0,\quad\forall j<m
 \end{equation}
-Note that poloidal modes with $m\geq p$ do not have a contribution to the solution $U$ at $\rho=0$.
+Poloidal modes with $m\geq p+1$ have all $p+1$ coefficients at the axis set to zero, so they vanish on the first radial element.
 
 Finally, the boundary condition needs to impose symmetry for even poloidal modes
 \begin{equation}
@@ -276,7 +276,7 @@ Here is an explicit example of all boundary conditions set at the axis, for a B-
     &m=5: &\left.\pdv[j]{U}{\rho}\right|_{\rho=0}&= 0, \quad j = 0, 1, 2, 3, 4 \\
     &m=6: &\left.\pdv[j]{U}{\rho}\right|_{\rho=0}&= 0, \quad j = 0, 1, 2, 3, 4, 5
 \end{align*}
-and for $m>0$ the value at $U(\rho=0)$ is also et to zero.
+and for $m>0$ the value at $U(\rho=0)$ is also set to zero.
 
 
 ###  Approximation of the integrals
@@ -285,9 +285,9 @@ We approximate the integrals in $\rho, \thet, \zeta$ by numerical quadrature.
 
 \begin{align}
     \rint \dblint W(\rho,\thet,\zeta) \,\mathrm{d}\rho\,\mathrm{d}\thet\,\mathrm{d}\zeta &= N_{FP}\rint \int\limits_{0}^{2\pi}\!\int\limits_{0}^{2\pi/N_{FP}} W(\rho,\thet,\zeta) \,\mathrm{d}\rho\,\mathrm{d}\thet\,\mathrm{d}\zeta, \\
-    &\approx \sum_{i=1}^{n_q} \omega_i \sum_{j=1}^{n_\thet} \sum_{k=1}^{n_\zeta} W(\rho^q_i,\thet_j,\zeta_k),
+    &\approx \frac{2\pi}{n_\thet}\frac{2\pi}{n_\zeta}\sum_{i=1}^{n_q} \omega_i \sum_{j=1}^{n_\thet} \sum_{k=1}^{n_\zeta} W(\rho^q_i,\thet_j,\zeta_k),
 \end{align}
-where $\omega_i$ is the quadrature weight and $n_q$ is the total number of Gauss quadrature points in the radial direction. The total number is given by the number of grid elements of the B-Splines and the number of quadrature points in each B-Spline element, chosen to integrate piecewise-polynomial functions exactly up to degree $2p+1$. The number of integration points in the poloidal and toroidal direction are $n_\thet$, $n_\zeta$ and we choose the positions as
+where $\omega_i$ is the quadrature weight and $n_q$ is the total number of Gauss quadrature points in the radial direction. The total number is given by the number of grid elements of the B-Splines and the number of quadrature points in each B-Spline element. The default of $p+3$ Gauss points per element integrates piecewise-polynomial functions exactly up to degree $2p+5$. The number of integration points in the poloidal and toroidal direction are $n_\thet$, $n_\zeta$ and we choose the positions as
 \begin{equation*}
   \thet_j=2\pi\frac{j-1/2}{n_\thet}\,,\quad
   \zeta_k=\frac{2\pi}{\nfp}\frac{k-1/2}{n_\zeta}\,.
@@ -367,15 +367,17 @@ By taking the test function space the same as our solution space for lambda, we 
 \end{equation}
 Letting
 \begin{align}
-    Q_\thet^i &= \dblint \frac{1}{\Jac} \left( g_{\thet\thet} \pdv{\fbasis^i}{\zeta} - g_{\zeta\thet} \pdv{\fbasis^i}{\thet} \right) \;\dd\thet\;\dd\zeta, \\
-    Q_\zeta^i &= \dblint \frac{1}{\Jac} \left( g_{\thet\zeta} \pdv{\fbasis^i}{\zeta} - g_{\zeta\zeta} \pdv{\fbasis^i}{\thet} \right) \;\dd\thet\;\dd\zeta,
+    q_\thet^i &= \frac{1}{\Jac} \left( g_{\thet\thet} \pdv{\fbasis^i}{\zeta} - g_{\zeta\thet} \pdv{\fbasis^i}{\thet} \right), \qquad
+    Q_\thet^i = \dblint q_\thet^i \;\dd\thet\;\dd\zeta, \\
+    q_\zeta^i &= \frac{1}{\Jac} \left( g_{\thet\zeta} \pdv{\fbasis^i}{\zeta} - g_{\zeta\zeta} \pdv{\fbasis^i}{\thet} \right), \qquad
+    Q_\zeta^i = \dblint q_\zeta^i \;\dd\thet\;\dd\zeta,
 \end{align}
-and finally write the discrete equation system as,
+we finally write the discrete equation system as,
 \begin{align}\label{eq:lambda discrete elliptic equation compact}
-    - \sum_j A^{ij}\Lambda^j  &= \chi^\prime Q_\thet^i + \Phi^\prime Q_\zeta^i, \\
-    A^{ij} &= \Phi^\prime\left( Q_\thet^i \pdv{\fbasis^j}{\thet} + Q_\zeta^i \pdv{\fbasis^j}{\zeta} \right).
+    \sum_j A^{ij}\Lambda^j  &= \chi^\prime Q_\thet^i + \Phi^\prime Q_\zeta^i, \\
+    A^{ij} &= \Phi^\prime \dblint \left( q_\thet^i \pdv{\fbasis^j}{\zeta} - q_\zeta^i \pdv{\fbasis^j}{\thet} \right) \;\dd\thet\;\dd\zeta.
 \end{align}
-Since $A^{ij}$ arises from the elliptic equation, it follows that $A^{ij}$ is a dense symmetric positive definite matrix.
+Since $A^{ij}$ arises from the elliptic equation, it is a dense symmetric matrix, positive definite for $\Phi^\prime>0$.
 
 
 
