@@ -20,7 +20,8 @@ MODULE MODgvec_MHD3D_evalFunc
 
   PRIVATE
   PUBLIC::InitializeMHD3D_EvalFunc, InitProfilesGP, &
-          EvalEnergy, EvalForce, EvalAux, EvalTotals, FinalizeMHD3D_EvalFunc, chiPrime_GP, TraceSamples
+          EvalEnergy, EvalForce, EvalAux, EvalTotals, FinalizeMHD3D_EvalFunc, chiPrime_GP, TraceSamples, &
+          CheckJacDense, detJ_surf_margin, dense_check_margin
 
   !evaluations at radial gauss points, size(base%s%nGP_str:base%s%nGP_end)
   REAL(wp),ALLOCATABLE :: pres_GP(:)      !! mass profile
@@ -80,6 +81,8 @@ MODULE MODgvec_MHD3D_evalFunc
 
   INTEGER                         :: nGP
   INTEGER                         :: nGP_str, nGP_end !< for MPI
+  REAL(wp)                        :: detJ_surf_margin=1.0_wp !! min over Gauss points of min(J)/mean(|J|) on the surface
+  REAL(wp),PARAMETER              :: dense_check_margin=1.0e-2_wp !! below this margin, check J between the quadrature points
   INTEGER                         :: mn_IP
   REAL(wp)                        :: dthet_dzeta
   REAL(wp),ALLOCATABLE            :: w_GP(:)
@@ -330,6 +333,11 @@ SUBROUTINE EvalAux(dofs_in,JacCheck)
   __PERFOFF('loop_1')
   CALL par_AllReduce(min_detJ,'MIN')
   CALL par_AllReduce(max_detJ,'MAX')
+  detJ_surf_margin=HUGE(1.0_wp)
+  DO iGP=nGP_str,nGP_end
+    detJ_surf_margin=MIN(detJ_surf_margin,MINVAL(detJ(:,iGP))*REAL(mn_IP,wp)/MAX(SUM(ABS(detJ(:,iGP))),TINY(1.0_wp)))
+  END DO
+  CALL par_AllReduce(detJ_surf_margin,'MIN')
   !max|detJ| = max(|min(detJ)|,|max(detJ)|)
   max_abs_detJ = MAX(ABS(min_detJ),ABS(max_detJ))
 
@@ -1720,6 +1728,68 @@ SUBROUTINE TraceSamples(fname)
   END DO
   CLOSE(iu)
 END SUBROUTINE TraceSamples
+
+!===================================================================================================================================
+!> Minimum of J over the maximum of abs(J) on a grid twice as dense in both angles as the integration points, at 2*deg+2 radial points per
+!! element. A map can fold between the quadrature points while J is positive on all of them.
+!===================================================================================================================================
+SUBROUTINE CheckJacDense(dofs_in,minrel)
+  USE MODgvec_Globals      , ONLY: TWOPI
+  USE MODgvec_MPI          , ONLY: par_AllReduce
+  USE MODgvec_MHD3D_Vars   , ONLY: X1_base,X2_base,hmap
+  USE MODgvec_sol_var_MHD3D, ONLY: t_sol_var_MHD3D
+  IMPLICIT NONE
+  CLASS(t_sol_var_MHD3D), INTENT(IN) :: dofs_in
+  REAL(wp), INTENT(OUT) :: minrel
+  INTEGER  :: nR,nt,nz,ir,iElem,k,i,j
+  REAL(wp) :: rho,minJ,maxJ,Jloc
+  REAL(wp),ALLOCATABLE :: thet(:),zeta(:)
+  REAL(wp) :: c1(X1_base%f%modes),c1s(X1_base%f%modes),c2(X2_base%f%modes),c2s(X2_base%f%modes)
+  REAL(wp),DIMENSION(4*X1_base%f%mn_IP) :: x1,x1t,x1s,x2,x2t,x2s
+  nR=2*X1_base%s%deg+2
+  nt=2*X1_base%f%mn_nyq(1)
+  nz=2*X1_base%f%mn_nyq(2)
+  ALLOCATE(thet(nt),zeta(nz))
+  DO i=1,nt
+    thet(i)=TWOPI*REAL(i-1,wp)/REAL(nt,wp)
+  END DO
+  DO j=1,nz
+    zeta(j)=TWOPI*REAL(j-1,wp)/REAL(nz*X1_base%f%nfp,wp)
+  END DO
+  minJ= HUGE(1.0_wp)
+  maxJ=0.0_wp
+  !$OMP PARALLEL DO SCHEDULE(DYNAMIC) DEFAULT(SHARED) PRIVATE(ir,iElem,k,i,j,rho,c1,c1s,c2,c2s,x1,x1t,x1s,x2,x2t,x2s,Jloc) &
+  !$OMP   REDUCTION(min:minJ) REDUCTION(max:maxJ)
+  DO ir=(nElems_str-1)*nR+1,nElems_end*nR
+    iElem=(ir-1)/nR+1
+    k=ir-(iElem-1)*nR
+    ! points k/nR of each element, so the element ends are included and rho=0 (J=0 by construction) is not
+    rho=X1_base%s%grid%sp(iElem-1)+X1_base%s%grid%ds(iElem)*REAL(k,wp)/REAL(nR,wp)
+    c1 =X1_base%s%evalDOF2D_s(rho,X1_base%f%modes,0      ,dofs_in%X1)
+    c1s=X1_base%s%evalDOF2D_s(rho,X1_base%f%modes,DERIV_S,dofs_in%X1)
+    c2 =X2_base%s%evalDOF2D_s(rho,X2_base%f%modes,0      ,dofs_in%X2)
+    c2s=X2_base%s%evalDOF2D_s(rho,X2_base%f%modes,DERIV_S,dofs_in%X2)
+    x1 =X1_base%f%evalDOF_xn_tens(nt,nz,thet,zeta,0         ,c1 )
+    x1t=X1_base%f%evalDOF_xn_tens(nt,nz,thet,zeta,DERIV_THET,c1 )
+    x1s=X1_base%f%evalDOF_xn_tens(nt,nz,thet,zeta,0         ,c1s)
+    x2 =X2_base%f%evalDOF_xn_tens(nt,nz,thet,zeta,0         ,c2 )
+    x2t=X2_base%f%evalDOF_xn_tens(nt,nz,thet,zeta,DERIV_THET,c2 )
+    x2s=X2_base%f%evalDOF_xn_tens(nt,nz,thet,zeta,0         ,c2s)
+    DO j=1,nz
+      DO i=1,nt
+        Jloc=(x1s(i+(j-1)*nt)*x2t(i+(j-1)*nt)-x2s(i+(j-1)*nt)*x1t(i+(j-1)*nt)) &
+             *hmap%eval_Jh((/x1(i+(j-1)*nt),x2(i+(j-1)*nt),zeta(j)/))
+        minJ=MIN(minJ,Jloc)
+        maxJ=MAX(maxJ,ABS(Jloc))
+      END DO
+    END DO
+  END DO
+  !$OMP END PARALLEL DO
+  CALL par_AllReduce(minJ,'MIN')
+  CALL par_AllReduce(maxJ,'MAX')
+  minrel=minJ/maxJ
+  DEALLOCATE(thet,zeta)
+END SUBROUTINE CheckJacDense
 
 !===================================================================================================================================
 !> Finalize Module
