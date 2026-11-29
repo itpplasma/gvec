@@ -218,6 +218,34 @@ def test_trace(runargs_prefix, binpath, rundir, dryrun):
     np.testing.assert_allclose(-(W[0] - W[1]) / (2 * h), raw, rtol=1e-5)
 
 
+@pytest.mark.run_stage
+@pytest.mark.shortrun
+def test_converged_iteration_count(runargs_prefix, binpath, rundir, dryrun):
+    """A run that converges reports and labels its state with the number of applied steps."""
+    if dryrun:
+        pytest.skip("dry run")
+    casedir = rundir / "shortrun" / "converged_iteration_count"
+    shutil.rmtree(casedir, ignore_errors=True)
+    casedir.mkdir(parents=True)
+    param = (Path(__file__).parent / "examples/analytic_gs_elliptok/parameter.ini").read_text()
+    param = re.sub(r"(?im)^\s*maxiter\s*=.*$", "MaxIter = 5000", param)
+    param = re.sub(r"(?im)^\s*minimize_tol\s*=.*$", "minimize_tol = 1.0e-6", param)
+    (casedir / "parameter.ini").write_text(param)
+    env = dict(os.environ, GVEC_TRACE_DIR=str(casedir / "trace"))
+    subprocess.run(
+        runargs_prefix + [binpath / "gvec", "parameter.ini"],
+        cwd=casedir,
+        env=env,
+        check=True,
+        capture_output=True,
+    )
+    steps = int(np.loadtxt(casedir / "trace" / "iterations.txt", ndmin=2)[-1, 0])
+    assert 0 < steps < 5000
+    states = sorted(casedir.glob("*_State_*.dat"))
+    assert int(states[-1].stem.split("_")[-1]) == steps
+    assert f"iterations {steps}" in (casedir / "trace" / "result.txt").read_text()
+
+
 class BaseTestPost:
     """Base class for postprocessing/converter tests
 
