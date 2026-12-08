@@ -716,11 +716,11 @@ def parameters_from_vmec(nml: Mapping, name: str) -> CaseInsensitiveDict:
         params[gvec_key] = {}
         for m in range(m0, m0 + values.shape[0]):
             for n in range(n0, n0 + values.shape[1]):
-                if m == 0 and n < 0:
-                    continue
                 v = values[m - m0, n - n0]
+                if m == 0 and n < 0:
+                    n, v = -n, -v if vmec_key in ("rbs", "zbs") else v
                 if not np.isnan(v) and v != 0.0:
-                    params[gvec_key][m, n] = values[m - m0, n - n0]
+                    params[gvec_key][m, n] = params[gvec_key].get((m, n), 0.0) + v
 
     # LASYM = T lets the equilibrium break the symmetry even from a symmetric initial boundary,
     # e.g. a free boundary in an up-down asymmetric coil field
