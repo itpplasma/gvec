@@ -619,3 +619,16 @@ def test_polynomial_profile_with_integer_coefficients():
 
     iota = profile_from_parameters({"type": "polynomial", "coefs": [1], "scale": -1.0})
     np.testing.assert_allclose(iota(0.5), -1.0)
+
+
+def test_parameters_from_vmec_m0_negative_n():
+    import f90nml
+
+    nml = f90nml.reads(
+        "&indata nfp=2 mpol=2 ntor=1 ai=0.4 rbc(-1,0)=0.1 rbc(0,0)=5.0 rbc(1,0)=0.2"
+        " rbc(-1,1)=0.0 rbc(0,1)=1.0 rbc(1,1)=0.0 zbs(-1,0)=0.03 zbs(0,0)=0.0 zbs(1,0)=0.05"
+        " zbs(-1,1)=0.0 zbs(0,1)=1.0 zbs(1,1)=0.0 /"
+    )["indata"]
+    params = util.parameters_from_vmec(nml, "m0")
+    assert dict(params["X1_b_cos"]) == pytest.approx({(0, 0): 5.0, (0, 1): 0.3, (1, 0): 1.0})
+    assert dict(params["X2_b_sin"]) == pytest.approx({(0, 1): 0.02, (1, 0): 1.0})
