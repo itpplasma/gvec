@@ -3,8 +3,9 @@
 ## Experimental ITP fork
 
 This is an experimental fork of GVEC, maintained by the Institute of Theoretical and Computational Physics (ITP), TU Graz.
-It carries the following extra features and fixes until they are available
-[upstream](https://gitlab.mpcdf.mpg.de/gvec-group/gvec) ([GitHub mirror](https://github.com/gvec-group/gvec)):
+It is not the main GVEC, which is [gvec-group/gvec](https://github.com/gvec-group/gvec) (developed on [MPCDF GitLab](https://gitlab.mpcdf.mpg.de/gvec-group/gvec)).
+Its goal is to try changes here and feed the resolved issues and working features back upstream as pull requests to the GitHub mirror.
+It currently carries:
 
 * Free-boundary equilibria from the upstream `free_boundary_three_step` development branch, with prescribed current profile in BIEST.
 * Free-boundary fixes: axisymmetric states (`nzeta=1`), relative `ftol`, residual without the spectral-condensation term, `n` per field period, parameter files saved with the current boundary, BiotSavart prefactor documentation.
